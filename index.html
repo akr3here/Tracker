@@ -135,6 +135,15 @@ dialog textarea{resize:vertical;min-height:64px}
 .auth p.err{color:var(--danger)}
 .linkbtn{background:none;border:0;color:var(--l3);padding:0;text-decoration:underline;font-size:14px}
 @media (max-width:720px){:root{--c:17px}.pill,.ibtn{height:40px}.ibtn{width:40px}.tab{padding:12px}}
+.counter{display:flex;gap:10px;align-items:center}
+.cbtn{width:60px;height:62px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-size:30px;line-height:1;padding:0}
+.cbtn:hover{background:var(--l0)}.cbtn:active{transform:scale(.96)}
+.cnum{width:120px;height:62px;border:1px solid var(--line);border-radius:8px;background:var(--card);text-align:center;font-size:28px;font-weight:600;-moz-appearance:textfield;appearance:textfield;padding:0 8px}
+.cnum::-webkit-outer-spin-button,.cnum::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+dialog .counter{justify-content:center}
+.legend i.bar{width:80px}
+.opts input[type=number]{border:1px solid var(--line);background:var(--card);border-radius:6px;padding:6px 10px;height:34px;width:100px}
+@media (max-width:720px){.cbtn{width:52px;height:56px}.cnum{width:100px;height:56px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -160,8 +169,8 @@ dialog textarea{resize:vertical;min-height:64px}
   <input type="text" id="newName" placeholder="Name, e.g. Workouts" maxlength="40" aria-label="Tracker name">
   <p class="lbl">Type</p>
   <div style="display:flex;gap:8px">
-    <button class="pill" id="typeLevel">Shades of one color</button>
-    <button class="pill" id="typeColor">Different colors</button>
+    <button class="pill" id="typeLevel">Count (numbers, shaded automatically)</button>
+    <button class="pill" id="typeColor">Colors</button>
   </div>
   <div id="newBody"></div>
   <div class="actions">
@@ -248,7 +257,7 @@ async function load(){
     $('#main').innerHTML='<div class="empty">Could not load your data. Check your connection.<br><br><button class="pill" id="retry">Try again</button> <button class="pill" id="lo">Log out</button></div>';
     $('#retry').onclick=load;$('#lo').onclick=logout;return;
   }
-  loaded=true;mode='server';
+  const mig=migrate(S);loaded=true;mode='server';if(mig) save();
   if(!S.trackers.find(t=>t.id===S.activeId)) S.activeId=S.trackers[0]?.id||null;
   render();
   if(!S.trackers.length) openNew();
@@ -323,26 +332,46 @@ function demo(){
 /* ---------- state helpers ---------- */
 const cur=()=>S.trackers.find(t=>t.id===S.activeId);
 const isC=t=>t.type==='color';
-const lvOf=e=>e&&e.l!=null?e.l:null;
+const vOf=e=>e&&e.v!=null?e.v:null;
 const cOf=e=>e&&e.c!=null?e.c:null;
+const fmt=n=>String(Math.round(n*100)/100);
 function setDay(k,p){
   const t=cur(),e=t.days[k]||{};
   Object.assign(e,p);
   if(!e.n) delete e.n;
   if(e.c===null) delete e.c;
-  if(e.l==null&&e.c==null&&!e.n) delete t.days[k]; else t.days[k]=e;
+  if(e.v===null) delete e.v;
+  if(e.v==null&&e.c==null&&!e.n) delete t.days[k]; else t.days[k]=e;
   save();
 }
-function pick(k,v){
-  const t=cur();
-  if(isC(t)) setDay(k,{c:cOf(t.days[k])===v?null:v}); else setDay(k,{l:v});
+function pick(k,v){const t=cur();setDay(k,{c:cOf(t.days[k])===v?null:v})}
+function bump(k,d){const c=vOf(cur().days[k])||0;setDay(k,{v:Math.max(0,Math.round((c+d)*100)/100)})}
+function scaleMax(t){
+  if(t.goal>0) return t.goal;
+  let m=0;for(const k in t.days){const v=t.days[k].v;if(v>m) m=v}
+  return m;
+}
+/* old 0-4 "level" trackers become Count trackers with a goal of 4; a safety copy of the old data is kept */
+function migrate(st){
+  let changed=false;
+  for(const t of st.trackers){
+    if(t.type==='color'||t.type==='count') continue;
+    if(!st.legacyBackup) st.legacyBackup=JSON.parse(JSON.stringify(st.trackers));
+    t.type='count';t.goal=4;
+    for(const k in t.days){const e=t.days[k];if(e.l!=null){e.v=e.l;delete e.l}}
+    changed=true;
+  }
+  return changed;
 }
 function stats(t){
-  const col=isC(t),act=e=>col?e.c!=null:(e.l||0)>0;
-  let active=0,points=0;const per=col?t.colors.map(()=>0):null;
+  const col=isC(t),act=e=>col?e.c!=null:(e.v||0)>0;
+  let active=0,total=0,best=0;const per=col?t.colors.map(()=>0):null;
   for(const k in t.days){
-    const e=t.days[k];if(!act(e)) continue;
-    if(k.startsWith(year+'-')){active++;if(col){if(per[e.c]!=null) per[e.c]++}else points+=e.l}
+    const e=t.days[k];
+    if(!col&&(e.v||0)>best) best=e.v;
+    if(!act(e)||!k.startsWith(year+'-')) continue;
+    active++;
+    if(col){if(per[e.c]!=null) per[e.c]++}else total+=e.v;
   }
   const set=new Set(Object.keys(t.days).filter(k=>act(t.days[k])).map(dayIdx));
   const sorted=[...set].sort((a,b)=>a-b);
@@ -350,24 +379,52 @@ function stats(t){
   for(const i of sorted){run=(prev!==null&&i===prev+1)?run+1:1;longest=Math.max(longest,run);prev=i}
   let i=dayIdx(todayKey());if(!set.has(i)) i--;
   let streak=0;while(set.has(i)){streak++;i--}
-  return{active,streak,longest,points,per};
+  return{active,streak,longest,total:Math.round(total*100)/100,best,per};
+}
+
+/* ---------- export / restore ---------- */
+function exportData(){
+  const blob=new Blob([JSON.stringify({app:'habit-heatmap',version:2,exportedAt:new Date().toISOString(),state:S},null,1)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='habit-data-'+todayKey()+'.json';
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+function importData(file){
+  const fr=new FileReader();
+  fr.onload=()=>{
+    try{
+      const j=JSON.parse(fr.result),st=j.state||j;
+      if(!st||!Array.isArray(st.trackers)) throw 0;
+      if(!confirm('Replace everything in your account with the data in this file?')) return;
+      migrate(st);S=st;
+      if(!S.trackers.find(t=>t.id===S.activeId)) S.activeId=S.trackers[0]?.id||null;
+      save();render();
+    }catch(e){alert('That file could not be read. Choose a file made with "Download my data".')}
+  };
+  fr.readAsText(file);
+}
+
+/* ---------- counter control ---------- */
+const counterHTML=e=>{const v=vOf(e);return`<button class="cbtn" data-act="-" aria-label="Decrease">&minus;</button><input class="cnum" type="number" inputmode="decimal" step="any" min="0" value="${v==null?'':v}" placeholder="0" aria-label="Value"><button class="cbtn" data-act="+" aria-label="Increase">+</button>`};
+function counterSet(inp,k,after){
+  const raw=inp.value.trim();
+  if(raw==='') setDay(k,{v:null});
+  else{const n=parseFloat(raw);if(isNaN(n)||n<0){after();return}setDay(k,{v:Math.round(n*100)/100})}
+  after();
+}
+function bindCounter(el,k,after){
+  el.onclick=ev=>{const b=ev.target.closest('.cbtn');if(b){bump(k,b.dataset.act==='+'?1:-1);after()}};
+  el.onchange=ev=>{if(ev.target.classList.contains('cnum')) counterSet(ev.target,k,after)};
 }
 
 /* ---------- render ---------- */
 function rateHTML(t,e){
-  if(isC(t)){
-    const c=cOf(e);
-    return t.colors.map((x,i)=>`<button data-v="${i}" aria-pressed="${c===i}" aria-label="${i+1}, ${esc(x.name)}">
-      <span class="sq" style="background:${x.hex};color:${ink(x.hex)}">${i+1}</span><span class="lab">${esc(x.name)}</span></button>`).join('');
-  }
-  const l=lvOf(e);
-  return[0,1,2,3,4].map(v=>`<button data-v="${v}" aria-pressed="${l===v}" aria-label="${v}, ${LABELS[v]}">
-    <span class="sq" data-l="${v}">${v}</span><span class="lab">${LABELS[v]}</span></button>`).join('');
+  const c=cOf(e);
+  return t.colors.map((x,i)=>`<button data-v="${i}" aria-pressed="${c===i}" aria-label="${i+1}, ${esc(x.name)}">
+    <span class="sq" style="background:${x.hex};color:${ink(x.hex)}">${i+1}</span><span class="lab">${esc(x.name)}</span></button>`).join('');
 }
 
 function render(){
-  $('#banner').innerHTML=mode==='preview'
-    ?'<div class="banner"><b>Preview mode.</b> Changes here are not saved. Double-click start.bat to save to data.json.</div>':'';
+  $('#banner').innerHTML='';
   const tabs=$('#tabs');tabs.innerHTML='';
   S.trackers.forEach(t=>{
     const b=document.createElement('button');
@@ -384,30 +441,33 @@ function render(){
   const t=cur(),main=$('#main');
   if(!t){main.innerHTML='<div class="empty">Create your first tracker to begin.</div>';return}
   document.body.dataset.theme=t.theme||'green';
-  const tk=todayKey(),e=t.days[tk],now=new Date(),s=stats(t),col=isC(t);
+  const tk=todayKey(),e=t.days[tk],now=new Date(),s=stats(t),col=isC(t),max=col?0:scaleMax(t);
 
   const cards=col
     ?t.colors.map((c,i)=>`<div class="stat"><b>${s.per[i]}</b><span>${esc(c.name)} days in ${year}</span></div>`).join('')
      +`<div class="stat"><b>${s.streak}</b><span>Current streak</span></div><div class="stat"><b>${s.longest}</b><span>Longest streak</span></div>`
-    :`<div class="stat"><b>${s.active}</b><span>Active days in ${year}</span></div><div class="stat"><b>${s.streak}</b><span>Current streak</span></div>
-      <div class="stat"><b>${s.longest}</b><span>Longest streak</span></div><div class="stat"><b>${s.points}</b><span>Points in ${year}</span></div>`;
+    :`<div class="stat"><b>${fmt(s.total)}</b><span>Total in ${year}</span></div><div class="stat"><b>${s.active}</b><span>Active days in ${year}</span></div>
+      <div class="stat"><b>${s.streak}</b><span>Current streak</span></div><div class="stat"><b>${s.longest}</b><span>Longest streak</span></div>
+      <div class="stat"><b>${fmt(s.best)}</b><span>Best day</span></div>`;
   const legend=col
     ?`<span style="margin:0"><i data-l="0"></i>No entry</span>`+t.colors.map(c=>`<span><i style="background:${c.hex}"></i>${esc(c.name)}</span>`).join('')
-    :`Less ${[0,1,2,3,4].map(l=>`<i data-l="${l}"></i>`).join('')} More`;
+    :`Less <i data-l="0"></i><i class="bar" style="background:linear-gradient(to right,var(--l1),var(--l4))"></i> More${max?`<span>${t.goal>0?'Goal':'Best day'}: ${fmt(max)}</span>`:''}`;
   const opts=col
     ?`<div style="min-width:300px">${t.colors.map((c,i)=>`<div class="crow"><input type="text" data-n="${i}" value="${esc(c.name)}" maxlength="24" aria-label="Color ${i+1} name">
         <input type="color" data-c="${i}" value="${c.hex}" aria-label="Color ${i+1}">
         ${t.colors.length>2?`<button class="pill" data-rm="${i}" aria-label="Remove ${esc(c.name)}">Remove</button>`:''}</div>`).join('')}
         ${t.colors.length<8?'<div class="crow"><button class="pill" id="addColor">+ Add color</button></div>':''}</div>`
-    :`<div class="swatches" id="themeSw" role="radiogroup" aria-label="Color"></div>`;
+    :`<label>Goal <input type="number" id="goal" min="0" step="any" value="${t.goal>0?t.goal:''}" placeholder="Auto"></label>
+      <div class="swatches" id="themeSw" role="radiogroup" aria-label="Color"></div>
+      <span style="width:100%;font-size:13px;color:var(--mute)">Goal is the number that gets the darkest shade. Leave it blank to scale from your best day.</span>`;
 
   main.innerHTML=`
   <section class="hero">
     <div>
       <h1>${now.toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'})}</h1>
-      <p>${col?`What kind of day was it? Click a color or press 1 to ${t.colors.length}.`:'How was today? Click a box or press 0 to 4.'}</p>
+      <p>${col?`What kind of day was it? Click a color or press 1 to ${t.colors.length}.`:`${t.goal>0?'Goal: '+fmt(t.goal)+'. ':''}Use &minus; and + or type a number.`}</p>
     </div>
-    <div class="rate${col?' col':''}" id="rate">${rateHTML(t,e)}</div>
+    <div class="${col?'rate col':'counter'}" id="rate">${col?rateHTML(t,e):counterHTML(e)}</div>
   </section>
   <section class="card">
     <div class="bar">
@@ -425,18 +485,27 @@ function render(){
     <div class="opts">
       <label>Name <input type="text" id="rename" value="${esc(t.name)}" maxlength="40"></label>
       ${opts}
-      <button class="pill danger" id="del">Delete tracker</button>
-      <button class="pill" id="logout">Log out</button>
+      <div style="width:100%;display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+        <button class="pill" id="exp">Download my data</button>
+        <button class="pill" id="imp">Restore from file</button>
+        <input type="file" id="impf" accept=".json,application/json" hidden>
+        <button class="pill danger" id="del">Delete tracker</button>
+        <button class="pill" id="logout">Log out</button>
+      </div>
       <span style="width:100%;font-size:13px;color:var(--mute)">Signed in as ${esc((session&&session.email)||'')}</span>
     </div>
   </details>`;
 
-  $('#rate').onclick=ev=>{const b=ev.target.closest('button');if(b){pick(tk,+b.dataset.v);render()}};
+  if(col) $('#rate').onclick=ev=>{const b=ev.target.closest('button');if(b){pick(tk,+b.dataset.v);render()}};
+  else bindCounter($('#rate'),tk,render);
   $('#prev').onclick=()=>{year--;render()};
   $('#next').onclick=()=>{year++;render()};
   $('#goToday').onclick=()=>{year=now.getFullYear();scrollToToday=true;render()};
   const det=$('#det');det.open=optsOpen;det.ontoggle=()=>optsOpen=det.open;
   $('#rename').onchange=ev=>{const v=ev.target.value.trim();if(v){t.name=v;save();render()}};
+  $('#exp').onclick=exportData;
+  $('#imp').onclick=()=>$('#impf').click();
+  $('#impf').onchange=ev=>{const f=ev.target.files[0];ev.target.value='';if(f) importData(f)};
   $('#logout').onclick=logout;
   $('#del').onclick=()=>{if(confirm('Delete "'+t.name+'" and all its days? This cannot be undone.')){
     S.trackers=S.trackers.filter(x=>x!==t);S.activeId=S.trackers[0]?.id||null;save();render();if(!S.trackers.length) openNew()}};
@@ -463,12 +532,15 @@ function render(){
         t.colors.push({name:'Color '+(t.colors.length+1),hex:EXTRA_HEX[(t.colors.length-3)%EXTRA_HEX.length]});save();render();
       }
     });
-  }else swatches($('#themeSw'),t.theme,v=>{t.theme=v;save();render()});
+  }else{
+    $('#goal').onchange=ev=>{const n=parseFloat(ev.target.value);t.goal=n>0?n:null;save();render()};
+    swatches($('#themeSw'),t.theme,v=>{t.theme=v;save();render()});
+  }
   buildCal(t);
 }
 
 function buildCal(t){
-  const cal=$('#cal'),tk=todayKey(),col=isC(t);
+  const cal=$('#cal'),tk=todayKey(),col=isC(t),max=col?0:scaleMax(t);
   const jan1=new Date(year,0,1),off=jan1.getDay();
   const total=Math.round((new Date(year,11,31)-jan1)/864e5)+1;
   cal.style.setProperty('--w',Math.ceil((off+total)/7));
@@ -480,10 +552,16 @@ function buildCal(t){
   [['Mon',3],['Wed',5],['Fri',7]].forEach(([n,r])=>h+=`<span class="wd" style="grid-row:${r};grid-column:1">${n}</span>`);
   for(let i=0;i<total;i++){
     const d=new Date(year,0,1+i),k=keyOf(d),e=t.days[k],pos=off+i;
-    let lv=0,bg='',label='No entry';
+    let bg='',label='No entry';
     if(col){const c=cOf(e);if(c!=null&&t.colors[c]){bg=`background:${t.colors[c].hex};`;label=t.colors[c].name}}
-    else{const l=lvOf(e);if(l!=null){lv=l;label=LABELS[l]}}
-    h+=`<button class="cell${k===tk?' today':''}${e&&e.n?' note':''}" data-k="${k}" data-l="${lv}"
+    else{
+      const v=vOf(e);
+      if(v!=null){
+        label=fmt(v);
+        if(v>0&&max>0) bg=`background:color-mix(in oklab,var(--l4) ${Math.round(100*Math.min(v/max,1))}%,var(--l1));`;
+      }
+    }
+    h+=`<button class="cell${k===tk?' today':''}${e&&e.n?' note':''}" data-k="${k}" data-l="0"
       style="${bg}grid-column:${Math.floor(pos/7)+2};grid-row:${pos%7+2}" ${k>tk?'disabled':''}
       title="${esc(d.toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'})+': '+label+(e&&e.n?'. '+e.n:''))}"
       aria-label="${esc(nice(k)+', '+label)}"></button>`;
@@ -510,11 +588,16 @@ function openDay(k){
   $('#dayDlg').showModal();
 }
 function paintDayRate(){
-  const t=cur();
-  $('#dayRate').className='rate'+(isC(t)?' col':'');
-  $('#dayRate').innerHTML=rateHTML(t,t.days[editKey]);
+  const t=cur(),el=$('#dayRate');
+  if(isC(t)){el.className='rate col';el.innerHTML=rateHTML(t,t.days[editKey])}
+  else{el.className='counter';el.innerHTML=counterHTML(t.days[editKey])}
 }
-$('#dayRate').onclick=ev=>{const b=ev.target.closest('button');if(b){pick(editKey,+b.dataset.v);paintDayRate()}};
+$('#dayRate').onclick=ev=>{
+  const t=cur();
+  if(isC(t)){const b=ev.target.closest('button');if(b){pick(editKey,+b.dataset.v);paintDayRate()}}
+  else{const b=ev.target.closest('.cbtn');if(b){bump(editKey,b.dataset.act==='+'?1:-1);paintDayRate()}}
+};
+$('#dayRate').onchange=ev=>{if(ev.target.classList.contains('cnum')) counterSet(ev.target,editKey,paintDayRate)};
 $('#dayNote').oninput=ev=>setDay(editKey,{n:ev.target.value.trim()});
 $('#dayNote').onkeydown=ev=>{if(ev.key==='Enter'&&!ev.shiftKey){ev.preventDefault();$('#dayDlg').close()}};
 $('#dayClear').onclick=()=>{delete cur().days[editKey];save();$('#dayDlg').close()};
@@ -522,17 +605,20 @@ $('#dayDone').onclick=()=>$('#dayDlg').close();
 $('#dayDlg').onclose=()=>render();
 
 /* ---------- new tracker dialog ---------- */
+let newGoal='';
 function openNew(){
-  $('#newName').value='';newType='level';newTheme=THEMES[S.trackers.length%THEMES.length];
+  $('#newName').value='';newType='count';newGoal='';newTheme=THEMES[S.trackers.length%THEMES.length];
   newColors=DEFAULT_COLORS.map(c=>({...c}));
   paintNew();$('#newDlg').showModal();$('#newName').focus();
 }
 function paintNew(){
-  $('#typeLevel').setAttribute('aria-pressed',newType==='level');
+  const g0=$('#newGoal');if(g0) newGoal=g0.value;
+  $('#typeLevel').setAttribute('aria-pressed',newType==='count');
   $('#typeColor').setAttribute('aria-pressed',newType==='color');
   const body=$('#newBody');
-  if(newType==='level'){
-    body.innerHTML='<p class="lbl">Color</p><div class="swatches" id="newSw" role="radiogroup"></div>';
+  if(newType==='count'){
+    body.innerHTML='<p class="lbl">Color</p><div class="swatches" id="newSw" role="radiogroup"></div><p class="lbl">Daily goal (optional)</p><input type="number" id="newGoal" min="0" step="any" placeholder="Blank = scale from your best day" style="width:100%;border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:8px 10px">';
+    $('#newGoal').value=newGoal;
     swatches($('#newSw'),newTheme,v=>{newTheme=v;paintNew()});
   }else{
     body.innerHTML='<p class="lbl">Name your 3 colors (you can add more later)</p>'+newColors.map((c,i)=>
@@ -541,15 +627,15 @@ function paintNew(){
       if(el.dataset.n!=null) newColors[+el.dataset.n].name=el.value;
       if(el.dataset.c!=null) newColors[+el.dataset.c].hex=el.value};
   }
-  $('#newDlg').dataset.theme=newTheme;
+  $('#newDlg').dataset.theme=newType==='count'?newTheme:'blue';
 }
-$('#typeLevel').onclick=()=>{newType='level';paintNew()};
+$('#typeLevel').onclick=()=>{newType='count';paintNew()};
 $('#typeColor').onclick=()=>{newType='color';paintNew()};
 function createTracker(){
   const name=$('#newName').value.trim()||'My tracker';
-  const t=newType==='color'
-    ?{id:uid(),type:'color',name,theme:'blue',colors:newColors.map((c,i)=>({name:c.name.trim()||'Color '+(i+1),hex:c.hex})),days:{}}
-    :{id:uid(),type:'level',name,theme:newTheme,days:{}};
+  let t;
+  if(newType==='color') t={id:uid(),type:'color',name,theme:'blue',colors:newColors.map((c,i)=>({name:c.name.trim()||'Color '+(i+1),hex:c.hex})),days:{}};
+  else{const g=parseFloat($('#newGoal')?$('#newGoal').value:'');t={id:uid(),type:'count',name,theme:newTheme,goal:g>0?g:null,days:{}}}
   S.trackers.push(t);S.activeId=t.id;year=new Date().getFullYear();scrollToToday=true;
   $('#newDlg').close();save();render();
 }
@@ -562,10 +648,11 @@ document.addEventListener('keydown',ev=>{
   if(ev.ctrlKey||ev.metaKey||ev.altKey||document.querySelector('dialog[open]')) return;
   const tag=(ev.target.tagName||'').toLowerCase();
   if(tag==='input'||tag==='textarea') return;
-  const t=cur();if(!t||!/^[0-9]$/.test(ev.key)) return;
-  const n=+ev.key;
-  if(isC(t)){if(n>=1&&n<=t.colors.length){pick(todayKey(),n-1);render()}}
-  else if(n<=4){pick(todayKey(),n);render()}
+  const t=cur();if(!t) return;
+  if(isC(t)){
+    if(/^[1-9]$/.test(ev.key)){const n=+ev.key;if(n<=t.colors.length){pick(todayKey(),n-1);render()}}
+  }else if(ev.key==='+'||ev.key==='='){bump(todayKey(),1);render()}
+  else if(ev.key==='-'){bump(todayKey(),-1);render()}
 });
 
 load();
